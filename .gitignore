@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+runs/
+audits/
+results.tsv
+run.log
+.pytest_cache/
+batch.log
+.DS_Store

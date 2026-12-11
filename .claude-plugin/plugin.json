@@ -1,0 +1,9 @@
+{
+  "name": "autoaudit",
+  "description": "Agentic code auditor for any LLM API: verified security findings, engineering score and a business/growth audit for one repo or a batch of 40, plus an autoresearch-style loop that improves the auditor against a benchmark.",
+  "version": "0.1.0",
+  "author": { "name": "Mrabbi3", "url": "https://github.com/Mrabbi3" },
+  "repository": "https://github.com/Mrabbi3/autoaudit",
+  "license": "MIT",
+  "keywords": ["security", "audit", "code-review", "due-diligence", "vulnerabilities", "business", "autoresearch"]
+}

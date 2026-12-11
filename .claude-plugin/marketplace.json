@@ -1,0 +1,16 @@
+{
+  "$schema": "https://code.claude.com/schemas/marketplace.json",
+  "name": "autoaudit",
+  "description": "autoaudit: agentic security, engineering and business audits of code repositories.",
+  "owner": { "name": "Mrabbi3", "url": "https://github.com/Mrabbi3" },
+  "plugins": [
+    {
+      "name": "autoaudit",
+      "source": "./",
+      "description": "Audit one or many repos with any LLM API: verified security findings, engineering score, business and growth audit, HTML/Markdown/JSON reports.",
+      "repository": "https://github.com/Mrabbi3/autoaudit",
+      "license": "MIT",
+      "keywords": ["security", "audit", "code-review", "due-diligence"]
+    }
+  ]
+}
