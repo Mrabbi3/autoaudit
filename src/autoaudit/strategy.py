@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-VERSION = "s0-baseline"
+VERSION = "s0.1-baseline"
 
 # ---------------------------------------------------------------------------
 # Effort, sizes and budget split
@@ -23,7 +23,7 @@ REVIEW_EFFORT = "high"        # Claude effort level; ignored by providers withou
 VERIFY_EFFORT = "medium"
 BUSINESS_EFFORT = "medium"
 REVIEW_MAX_TURNS = 28
-VERIFY_MAX_TURNS = 8
+VERIFY_MAX_TURNS = 12
 BUSINESS_MAX_TURNS = 14
 PARALLEL_AGENTS = 4
 
@@ -35,6 +35,8 @@ UNIT_MAX_CHARS = 160_000      # rough size of the files listed for one agent
 MIN_RISK_TO_REVIEW = 1.0      # files below this are only reachable by exploring
 
 VERIFY_VOTES = 1              # independent verifier runs per finding
+VERIFY_RETRIES = 1            # extra attempts when a verifier run ends without a verdict
+KEEP_UNVERIFIED = False       # report findings the verifier never ruled on (off: precision first)
 ACCEPT_IF_UNCERTAIN = False   # keep findings the verifier could not decide on
 MIN_CONFIDENCE = 0.35         # drop candidates the reviewer itself doubts
 EVIDENCE_WINDOW = 12          # evidence must appear within +/- this many lines of the reported line

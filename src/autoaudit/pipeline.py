@@ -153,6 +153,60 @@ BUSINESS_PROPS: dict[str, Any] = {
 }
 
 
+
+def verify_candidate(fs: RepoFS, vprov: Provider, S: ModuleType, c: dict[str, Any], budget: Budget) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run the skeptical verifier VERIFY_VOTES times. A run that ends without a verdict is retried."""
+    votes: list[dict[str, Any]] = []
+    errors: list[str] = []
+    attempts_left = max(1, S.VERIFY_VOTES) + getattr(S, "VERIFY_RETRIES", 1)
+    while len(votes) < max(1, S.VERIFY_VOTES) and attempts_left > 0 and not budget.exhausted():
+        attempts_left -= 1
+        vote: dict[str, Any] = {}
+
+        def submit(verdict: str, reasoning: str = "", severity: str | None = None, confidence: float = 0.6,
+                   exploit_scenario: str = "", _vote: dict[str, Any] = vote) -> str:
+            _vote.update(verdict=verdict, reasoning=reasoning, severity=severity, confidence=confidence,
+                         exploit_scenario=exploit_scenario)
+            return "verdict recorded"
+
+        user = S.VERIFY_USER.format(title=c["title"], severity=c["severity"], cwe=c.get("cwe", ""), category=c.get("category", ""),
+                                    file=c["file"], line=c["line"], description=c["description"], evidence=c.get("evidence", ""),
+                                    snippet=fs.snippet(c["file"], c["line"]))
+        tools = repo_tools(fs) + [tool("submit_verdict", "Record your verdict on the finding.", {
+            "verdict": {"type": "string", "enum": ["confirmed", "false_positive", "uncertain"]},
+            "severity": {"type": "string", "enum": SEV_ENUM, "description": "Corrected severity if confirmed"},
+            "confidence": {"type": "number"}, "reasoning": {"type": "string"},
+            "exploit_scenario": {"type": "string", "description": "If confirmed: how an attacker triggers it"}},
+            ["verdict", "reasoning"], submit, terminal=True)]
+        run = run_agent(vprov, S.VERIFY_SYSTEM, user, tools, budget, max_turns=S.VERIFY_MAX_TURNS,
+                        effort=S.VERIFY_EFFORT, label=f"verify[{c['file']}:{c['line']}]")
+        errors.extend(run.errors)
+        if vote:
+            votes.append(vote)
+    return votes, errors
+
+
+def decide(S: ModuleType, c: dict[str, Any], votes: list[dict[str, Any]]) -> tuple[Finding, bool]:
+    """Turn a candidate plus verifier votes into a Finding, and say whether it belongs in the report."""
+    f = Finding(**{k: c.get(k) for k in ("title", "severity", "category", "file", "line", "description", "cwe", "end_line",
+                                          "evidence", "impact", "recommendation", "confidence", "source") if c.get(k) is not None})
+    f.votes = [v.get("verdict", "") for v in votes]
+    decision = S.accept(votes)
+    conf_votes = [v for v in votes if v.get("verdict") == "confirmed"]
+    if conf_votes:
+        sev = conf_votes[0].get("severity")
+        if sev in SEVERITIES:
+            f.severity = sev
+        f.verdict_notes = (conf_votes[0].get("exploit_scenario") or conf_votes[0].get("reasoning") or "")[:800]
+    elif votes:
+        f.verdict_notes = (votes[0].get("reasoning") or "")[:800]
+    else:
+        f.verdict_notes = "Not verified: the verifier returned no verdict."
+    f.verified = decision
+    keep = decision is True or (decision is None and not votes and getattr(S, "KEEP_UNVERIFIED", False))
+    return f, keep
+
+
 def compute_scores(recon: dict[str, Any], findings: list[Finding], business: dict[str, Any]) -> dict[str, Any]:
     penalty = {"critical": 25, "high": 12, "medium": 5, "low": 1.5, "info": 0}
     sec = 100.0
@@ -164,7 +218,7 @@ def compute_scores(recon: dict[str, Any], findings: list[Finding], business: dic
         "base": 35,
         "tests": round(min(25.0, recon.get("test_ratio", 0) * 60), 1),
         "ci": 10 if recon.get("has_ci") else 0,
-        "readme": 10 if recon.get("readme_excerpt") else 0,
+        "readme": 10 if (recon.get("readme_excerpt") or recon.get("readme_chars")) else 0,
         "license": 5 if recon.get("has_license") else 0,
         "security_policy": 5 if recon.get("has_security_policy") else 0,
         "no_committed_env": 10 if not recon.get("committed_env_files") else 0,
@@ -287,55 +341,16 @@ def audit_repo(
 
     # 4. skeptical verification -------------------------------------------------------
     def verify(c: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        votes: list[dict[str, Any]] = []
-        for _ in range(max(1, S.VERIFY_VOTES)):
-            if budgets["verify"].exhausted():
-                break
-            vote: dict[str, Any] = {}
-
-            def submit(verdict: str, reasoning: str = "", severity: str | None = None, confidence: float = 0.6,
-                       exploit_scenario: str = "") -> str:
-                vote.update(verdict=verdict, reasoning=reasoning, severity=severity, confidence=confidence,
-                            exploit_scenario=exploit_scenario)
-                return "verdict recorded"
-
-            user = S.VERIFY_USER.format(title=c["title"], severity=c["severity"], cwe=c.get("cwe", ""), category=c.get("category", ""),
-                                        file=c["file"], line=c["line"], description=c["description"], evidence=c.get("evidence", ""),
-                                        snippet=fs.snippet(c["file"], c["line"]))
-            tools = repo_tools(fs) + [tool("submit_verdict", "Record your verdict on the finding.", {
-                "verdict": {"type": "string", "enum": ["confirmed", "false_positive", "uncertain"]},
-                "severity": {"type": "string", "enum": SEV_ENUM, "description": "Corrected severity if confirmed"},
-                "confidence": {"type": "number"}, "reasoning": {"type": "string"},
-                "exploit_scenario": {"type": "string", "description": "If confirmed: how an attacker triggers it"}},
-                ["verdict", "reasoning"], submit, terminal=True)]
-            run = run_agent(vprov, S.VERIFY_SYSTEM, user, tools, budgets["verify"], max_turns=S.VERIFY_MAX_TURNS,
-                            effort=S.VERIFY_EFFORT, label=f"verify[{c['file']}:{c['line']}]")
-            result.errors.extend(run.errors)
-            if vote:
-                votes.append(vote)
+        votes, errors = verify_candidate(fs, vprov, S, c, budgets["verify"])
+        result.errors.extend(errors)
         return c, votes
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
         verified = list(ex.map(verify, cands))
 
     for c, votes in verified:
-        f = Finding(**{k: c.get(k) for k in ("title", "severity", "category", "file", "line", "description", "cwe", "end_line",
-                                              "evidence", "impact", "recommendation", "confidence", "source")})
-        f.votes = [v.get("verdict", "") for v in votes]
-        decision = S.accept(votes)
-        conf_votes = [v for v in votes if v.get("verdict") == "confirmed"]
-        if conf_votes:
-            sev = conf_votes[0].get("severity")
-            if sev in SEVERITIES:
-                f.severity = sev
-            f.verdict_notes = (conf_votes[0].get("exploit_scenario") or conf_votes[0].get("reasoning") or "")[:800]
-        elif votes:
-            f.verdict_notes = (votes[0].get("reasoning") or "")[:800]
-        f.verified = decision
-        if decision is True or (decision is None and not votes and f.confidence >= 0.8):
-            result.findings.append(f)
-        else:
-            result.rejected.append(f)
+        f, keep = decide(S, c, votes)
+        (result.findings if keep else result.rejected).append(f)
 
     for a in advisories:
         result.findings.append(Finding(
@@ -377,5 +392,66 @@ def audit_repo(
     result.cost = {"total": total.summary(), "phases": {k: b.summary() for k, b in budgets.items()},
                    "budget_usd": budget_usd, "budget_tokens": budget_tokens}
     result.errors = sorted(set(result.errors))[:50]
+    result.finished_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return result
+
+
+def reverify(
+    result: AuditResult,
+    root: str | Path,
+    *,
+    include: list[AuditResult] | None = None,
+    model: str | None = None,
+    budget_usd: float | None = 2.0,
+    budget_tokens: int | None = None,
+    strategy_path: str | None = None,
+    workers: int | None = None,
+    progress=None,
+) -> AuditResult:
+    """Re-run verification on findings nobody ruled on (for example after rate limits), plus any
+    candidates from other runs of the same repo given in `include`, then rebuild the result."""
+    S = load_strategy(strategy_path)
+    say = progress or (lambda msg: log.info(msg))
+    fs = RepoFS(Path(root).resolve())
+    vprov = get_provider(model)
+    budget = Budget(max_usd=budget_usd, max_tokens=budget_tokens)
+
+    keep = [f for f in result.findings if f.verified is True or f.category == "dependency"]
+    pool = [f for f in result.findings + result.rejected if f.verified is None and f.category != "dependency"]
+    for other in include or []:
+        pool += [f for f in other.findings + other.rejected if f.category != "dependency" and f.verified is not False]
+    settled = {f.key for f in keep} | {f.key for f in result.rejected if f.verified is False}
+    todo: dict[str, Finding] = {}
+    for f in pool:
+        if f.key not in settled and f.key not in todo and f.file in set(fs.files()):
+            todo[f.key] = f
+    say(f"reverify: {len(todo)} findings to check")
+
+    def one(f: Finding) -> tuple[Finding, bool, list[str]]:
+        c = {k: getattr(f, k) for k in ("title", "severity", "category", "file", "line", "description", "cwe", "end_line",
+                                         "evidence", "impact", "recommendation", "confidence", "source")}
+        votes, errors = verify_candidate(fs, vprov, S, c, budget)
+        nf, ok = decide(S, c, votes)
+        return nf, ok, errors
+
+    with ThreadPoolExecutor(max_workers=workers or S.PARALLEL_AGENTS) as ex:
+        outcomes = list(ex.map(one, todo.values()))
+
+    rejected = [f for f in result.rejected if f.verified is False]
+    errors: list[str] = []
+    for nf, ok, errs in outcomes:
+        (keep if ok else rejected).append(nf)
+        errors += errs
+    order = {s: i for i, s in enumerate(SEVERITIES)}
+    keep.sort(key=lambda f: (order.get(f.severity, 9), -f.confidence))
+    result.findings, result.rejected = keep, rejected
+    result.scores = compute_scores(result.recon, result.findings, result.business)
+    phases = result.cost.setdefault("phases", {})
+    phases["reverify"] = budget.summary()
+    tot = result.cost.setdefault("total", {})
+    tot["usd"] = round(tot.get("usd", 0) + budget.usd, 4)
+    tot["total_tokens"] = tot.get("total_tokens", 0) + budget.total_tokens
+    tot["calls"] = tot.get("calls", 0) + budget.calls
+    result.errors = sorted(set(result.errors + errors))[:50]
     result.finished_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return result

@@ -55,6 +55,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("json_path")
     r.add_argument("--out", default=None)
 
+    v = sub.add_parser("reverify", help="re-check unverified findings in an audit.json (and candidates from other runs)")
+    v.add_argument("json_path")
+    v.add_argument("--repo", default=None, help="local checkout (default: <audits>/_repos/<name>)")
+    v.add_argument("--include", nargs="*", default=[], help="other audit.json files of the same repo to pool candidates from")
+    v.add_argument("--model", default=None)
+    v.add_argument("--budget", type=float, default=2.0, help="USD cap (0 = none)")
+    v.add_argument("--budget-tokens", type=int, default=None)
+    v.add_argument("--workers", type=int, default=None)
+    v.add_argument("--strategy", default=None)
+
     sub.add_parser("providers", help="show supported providers and which keys are set")
 
     args = ap.parse_args(argv)
@@ -82,6 +92,25 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.budget == 0:
         args.budget = None
+
+    if args.cmd == "reverify":
+        from .models import AuditResult
+        from .pipeline import reverify
+        from .report import write_report
+
+        jp = Path(args.json_path)
+        res = AuditResult.from_dict(json.loads(jp.read_text()))
+        repo = Path(args.repo) if args.repo else jp.parent.parent / "_repos" / res.name
+        if not repo.is_dir():
+            print(f"no checkout at {repo}; pass --repo", file=sys.stderr)
+            return 2
+        others = [AuditResult.from_dict(json.loads(Path(p).read_text())) for p in args.include]
+        res = reverify(res, repo, include=others, model=args.model, budget_usd=args.budget, budget_tokens=args.budget_tokens,
+                       strategy_path=args.strategy, workers=args.workers, progress=lambda m: print(m, file=sys.stderr))
+        paths = write_report(res, jp.parent)
+        print(f"{len(res.findings)} findings kept, {len(res.rejected)} rejected or undecided · security {res.scores.get('security')}")
+        print(paths["html"])
+        return 0
 
     if args.cmd == "audit":
         from .batch import is_remote, materialize, slug_for

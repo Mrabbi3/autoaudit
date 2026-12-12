@@ -151,3 +151,19 @@ def test_scorer():
     assert sc3["tp"] == 1  # keyword fallback when no CWE
     agg = aggregate([dict(sc, n_labels=1)])
     assert agg["precision"] == pytest.approx(1 / 3, abs=1e-3) and agg["recall"] == 1.0
+
+
+def test_reverify_pools_runs_and_drops_unverified(repo):
+    from autoaudit.models import Finding
+    from autoaudit.pipeline import reverify
+
+    base = audit_repo(repo, model="mock:heuristic", business=False, external_tools=False, progress=lambda m: None)
+    base.findings = []
+    base.rejected = [Finding(title="Command injection", severity="high", category="injection", file="app.py", line=24,
+                             description="d", cwe="CWE-78", evidence="shell=True", verified=None)]
+    other = AuditResult(repo="x", name="x", findings=[Finding(title="SQL injection", severity="high", category="injection",
+                                                             file="app.py", line=11, description="d", cwe="CWE-89",
+                                                             evidence="db.execute(f", verified=None)])
+    out = reverify(base, repo, include=[other], model="mock:heuristic", progress=lambda m: None)
+    assert {(f.file, f.line) for f in out.findings} == {("app.py", 24), ("app.py", 11)}
+    assert all(f.verified is True for f in out.findings)
